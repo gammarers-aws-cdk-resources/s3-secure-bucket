@@ -7,7 +7,7 @@
 
 [![View on Construct Hub](https://constructs.dev/badge?package=s3-secure-bucket)](https://constructs.dev/packages/s3-secure-bucket)
 
-AWS CDK v2 construct for an Amazon S3 bucket with private access, encryption, and `bucketType` presets for pipeline artifacts, CloudFront origins, access logs, CloudWatch Logs exports, VPC Flow Logs, AWS WAF logs, Athena query results, AWS Config delivery, and S3 Inventory destinations. Most types also require HTTPS with TLS 1.2 or higher, and enable versioning. `CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET` keeps the bucket policy in another stack.
+AWS CDK v2 construct for an Amazon S3 bucket with private access, encryption, and `bucketType` presets for pipeline artifacts, CloudFront origins, access logs, CloudWatch Logs exports, VPC Flow Logs, AWS WAF logs, Athena query results, AWS Config delivery, S3 Inventory destinations, and Object Lock archives. Most types also require HTTPS with TLS 1.2 or higher, and enable versioning. `CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET` keeps the bucket policy in another stack.
 
 ## Features
 
@@ -32,11 +32,12 @@ AWS CDK v2 construct for an Amazon S3 bucket with private access, encryption, an
   - **`ATHENA_QUERY_RESULTS_BUCKET`**: S3-managed encryption and no service principal. Default lifecycle expires objects after 30 days when `lifecycleRules` is omitted
   - **`AWS_CONFIG_DELIVERY_BUCKET`**: `config.amazonaws.com` `s3:GetBucketAcl`, `s3:ListBucket`, and `s3:PutObject` on `AWSLogs/<stack account>/Config/*`. Same default lifecycle as `VPC_FLOW_LOG_BUCKET`
   - **`S3_INVENTORY_DESTINATION_BUCKET`**: `s3.amazonaws.com` `s3:PutObject` from `inventorySourceBucketArns`. Default lifecycle expires objects after 90 days when `lifecycleRules` is omitted
+  - **`COMPLIANCE_ARCHIVE_BUCKET`**: KMS-managed encryption and Object Lock. Requires `objectLockDefaultRetention`. Rejects `versioned: false` and `objectLockEnabled: false`. MFA Delete cannot be set through CloudFormation; enable it outside the stack if required
 - **`accessLogBucketPolicyDependable`** (access-log buckets only): use with `loadBalancer.node.addDependency(...)` so ALB/NLB access-log enablement runs after the bucket policy exists (avoids validation `PutObject` failures)
 
 ## How it works
 
-Creating an `S3SecureBucket` applies private access and block public access. Except for `CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET`, it also requires HTTPS at TLS 1.2 or higher, enables versioning, sets `RemovalPolicy.RETAIN`, and keeps any bucket policy as a child of the bucket. `bucketType` selects the encryption default and, for some types, a bucket policy: artifact read and write for the CDK deploy role when the bootstrap qualifier is not the default, CloudFront `s3:GetObject` when you call `grantCloudFrontRead`, log delivery for access logs, CloudWatch Logs export, VPC Flow Logs, AWS WAF logs, AWS Config delivery, or S3 Inventory. Athena query result buckets add no service principal. When `lifecycleRules` is omitted, VPC Flow Logs, AWS WAF logs, and AWS Config delivery transition to infrequent access after 90 days; Athena query results expire after 30 days; S3 Inventory reports expire after 90 days. CloudFront legacy access-log buckets rely on ACL (`LogDeliveryWrite`) instead of those resource policies. Load balancers that write access logs should depend on `accessLogBucketPolicyDependable` so the policy exists before AWS validates the log destination.
+Creating an `S3SecureBucket` applies private access and block public access. Except for `CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET`, it also requires HTTPS at TLS 1.2 or higher, enables versioning, sets `RemovalPolicy.RETAIN`, and keeps any bucket policy as a child of the bucket. `bucketType` selects the encryption default and, for some types, a bucket policy: artifact read and write for the CDK deploy role when the bootstrap qualifier is not the default, CloudFront `s3:GetObject` when you call `grantCloudFrontRead`, log delivery for access logs, CloudWatch Logs export, VPC Flow Logs, AWS WAF logs, AWS Config delivery, or S3 Inventory. Athena query result buckets add no service principal. When `lifecycleRules` is omitted, VPC Flow Logs, AWS WAF logs, and AWS Config delivery transition to infrequent access after 90 days; Athena query results expire after 30 days; S3 Inventory reports expire after 90 days. `COMPLIANCE_ARCHIVE_BUCKET` enables Object Lock and versioning, and requires `objectLockDefaultRetention`. It does not add a default expiration lifecycle. MFA Delete is not available on the CloudFormation bucket resource, so this construct does not enable it. CloudFront legacy access-log buckets rely on ACL (`LogDeliveryWrite`) instead of those resource policies. Load balancers that write access logs should depend on `accessLogBucketPolicyDependable` so the policy exists before AWS validates the log destination.
 
 Set `allowInsecureOverrides` to apply `removalPolicy`, `publicReadAccess`, `blockPublicAccess`, `enforceSSL`, and `minimumTLSVersion` from props. Fields you omit keep the secure defaults. `minimumTLSVersion` is applied only when `enforceSSL` is enabled. `CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET` still omits the TLS bucket policy, so `enforceSSL` and `minimumTLSVersion` cannot be set with that flag. `publicReadAccess: true` adds an `s3:GetObject` allow for everyone, including on that type, and requires a `blockPublicAccess` value that allows a public bucket policy.
 
@@ -338,6 +339,23 @@ const inventoryDestinationBucket = new S3SecureBucket(stack, 'InventoryDestinati
 });
 ```
 
+### Compliance archive bucket
+
+Use `COMPLIANCE_ARCHIVE_BUCKET` when objects must stay under S3 Object Lock. Pass `objectLockDefaultRetention` with the mode and duration you need. Other bucket types can still set `objectLockEnabled` through inherited `BucketProps`. MFA Delete requires the root user and MFA, and CloudFormation cannot set it; enable it outside this stack if your controls require it.
+
+```typescript
+import { Duration, Stack } from 'aws-cdk-lib';
+import { ObjectLockRetention } from 'aws-cdk-lib/aws-s3';
+import { S3SecureBucket, S3SecureBucketType } from 's3-secure-bucket';
+
+declare const stack: Stack;
+
+const complianceArchiveBucket = new S3SecureBucket(stack, 'ComplianceArchiveBucket', {
+  bucketType: S3SecureBucketType.COMPLIANCE_ARCHIVE_BUCKET,
+  objectLockDefaultRetention: ObjectLockRetention.compliance(Duration.days(365)),
+});
+```
+
 ## Options
 
 `S3SecureBucket` accepts `S3SecureBucketProps`, which extends [`s3.BucketProps`](https://docs.aws.amazon.com/cdk/api/v2/docs/aws-cdk-lib.aws_s3.BucketProps.html). Standard options such as `bucketName`, `versioned`, `encryption`, `lifecycleRules`, and `eventBridgeEnabled` work alongside the secure defaults. `removalPolicy`, `publicReadAccess`, `blockPublicAccess`, `enforceSSL`, and `minimumTLSVersion` stay at the secure defaults unless `allowInsecureOverrides` is true. `CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET` keeps S3-managed encryption, `BUCKET_OWNER_ENFORCED`, and versioning off. It omits `accessControl` and honors `removalPolicy`. `publicReadAccess` and `blockPublicAccess` stay private unless `allowInsecureOverrides` is true. `enforceSSL` and `minimumTLSVersion` stay unset for that type. When `eventBridgeEnabled` is `true`, EventBridge notification is enabled on the bucket.
@@ -369,6 +387,7 @@ const inventoryDestinationBucket = new S3SecureBucket(stack, 'InventoryDestinati
 | `S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET` | Athena query results. No service principal; default expiration 30 days |
 | `S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET` | AWS Config delivery channel destination (`AWSLogs/<account>/Config/*`) |
 | `S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET` | S3 Inventory destination. Requires `inventorySourceBucketArns` |
+| `S3SecureBucketType.COMPLIANCE_ARCHIVE_BUCKET` | Object Lock archive. Requires `objectLockDefaultRetention`. MFA Delete is not set by this construct |
 
 ### Read-only: `accessLogBucketPolicyDependable`
 

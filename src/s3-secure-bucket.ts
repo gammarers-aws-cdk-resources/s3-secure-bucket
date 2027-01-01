@@ -193,6 +193,16 @@ export const S3SecureBucketType = {
    * When {@link BucketProps.lifecycleRules} is omitted, expires objects after 90 days.
    */
   S3_INVENTORY_DESTINATION_BUCKET: 'S3InventoryDestinationBucket',
+  /**
+   * Archive bucket with S3 Object Lock enabled.
+   *
+   * Uses KMS-managed encryption unless overridden in props.
+   * Requires versioning and {@link BucketProps.objectLockDefaultRetention}.
+   * Rejects `versioned: false` and `objectLockEnabled: false`.
+   * Does not choose a default retention mode or duration; the caller supplies both.
+   * MFA Delete cannot be set through CloudFormation. Enable it outside the stack if required.
+   */
+  COMPLIANCE_ARCHIVE_BUCKET: 'ComplianceArchiveBucket',
 } as const;
 
 /**
@@ -383,6 +393,12 @@ const ERROR = Object.freeze({
     'inventorySourceBucketArns must contain at least one source bucket ARN',
   INVENTORY_SOURCE_BUCKET_ARN_INVALID:
     'inventorySourceBucketArns contains an invalid S3 bucket ARN',
+  COMPLIANCE_ARCHIVE_VERSIONED:
+    'COMPLIANCE_ARCHIVE_BUCKET requires versioned true',
+  COMPLIANCE_ARCHIVE_OBJECT_LOCK:
+    'COMPLIANCE_ARCHIVE_BUCKET requires objectLockEnabled true',
+  COMPLIANCE_ARCHIVE_RETENTION:
+    'COMPLIANCE_ARCHIVE_BUCKET requires objectLockDefaultRetention',
 } as const);
 
 interface CloudFrontLegacyAccessLogAclDefaults {
@@ -583,6 +599,22 @@ const logArchiveLifecycleRules = (): LifecycleRule[] => {
       ],
     },
   ];
+};
+
+/**
+ * Requires versioning, Object Lock, and a caller-supplied default retention.
+ * MFA Delete is outside CloudFormation and is not configured here.
+ */
+const ensureComplianceArchiveSettings = (props?: S3SecureBucketProps): void => {
+  if (props?.versioned === false) {
+    throw new Error(ERROR.COMPLIANCE_ARCHIVE_VERSIONED);
+  }
+  if (props?.objectLockEnabled === false) {
+    throw new Error(ERROR.COMPLIANCE_ARCHIVE_OBJECT_LOCK);
+  }
+  if (props?.objectLockDefaultRetention === undefined) {
+    throw new Error(ERROR.COMPLIANCE_ARCHIVE_RETENTION);
+  }
 };
 
 /**
@@ -1297,6 +1329,9 @@ const grantCloudFrontOriginRead = (
  *   and PutObject on `AWSLogs/<stack account>/Config/*`. Same default lifecycle as VPC Flow Logs.
  * - {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}: `s3.amazonaws.com` `s3:PutObject` from
  *   {@link S3SecureBucketProps.inventorySourceBucketArns}. Default lifecycle expires objects after 90 days.
+ * - {@link S3SecureBucketType.COMPLIANCE_ARCHIVE_BUCKET}: KMS-managed encryption; Object Lock enabled.
+ *   Requires `objectLockDefaultRetention`. Rejects `versioned: false` and `objectLockEnabled: false`.
+ *   MFA Delete is not set by this construct.
  * - {@link S3SecureBucketType.CLOUDFRONT_ORIGIN_BUCKET}: S3-managed encryption.
  *   {@link S3SecureBucket#grantCloudFrontRead} allows `s3:GetObject` when the distribution cannot update this bucket policy.
  *   `S3BucketOrigin.withOriginAccessControl` adds that statement itself.
@@ -1354,6 +1389,9 @@ export class S3SecureBucket extends Bucket {
     ) {
       throw new Error(ERROR.INVENTORY_SOURCE_BUCKET_ARNS_UNSUPPORTED);
     }
+    if (bucketType === S3SecureBucketType.COMPLIANCE_ARCHIVE_BUCKET) {
+      ensureComplianceArchiveSettings(props);
+    }
     const isCloudFrontLegacyAccessLog =
       bucketType === S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET;
     const legacyAcl = isCloudFrontLegacyAccessLog
@@ -1391,6 +1429,9 @@ export class S3SecureBucket extends Bucket {
         ?? props?.objectOwnership
         ?? ObjectOwnership.BUCKET_OWNER_ENFORCED,
       lifecycleRules: resolveLifecycleRules(bucketType, props?.lifecycleRules),
+      objectLockEnabled: bucketType === S3SecureBucketType.COMPLIANCE_ARCHIVE_BUCKET
+        ? true
+        : props?.objectLockEnabled,
     });
 
     const cfnBucket = this.node.defaultChild as CfnBucket;

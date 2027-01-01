@@ -3,7 +3,7 @@ const project = new ProjenCdkConstructLibrary({
   cdkVersion: '2.232.0',
   name: 's3-secure-bucket',
   repositoryUrl: 'https://github.com/gammarers-aws-cdk-resources/s3-secure-bucket.git',
-  description: 'AWS CDK construct for a secure Amazon S3 bucket with private access, encryption, versioning, and bucketType presets for logs, origins, and query results.',
+  description: 'AWS CDK construct for a secure Amazon S3 bucket with private access, encryption, versioning, and bucketType presets for logs, origins, query results, and Object Lock archives.',
   devDeps: [
     '@gammarers/projen-projects@^0.8.0',
   ],
