@@ -1540,6 +1540,7 @@ const s3SecureBucketProps: S3SecureBucketProps = { ... }
 | <code><a href="#s3-secure-bucket.S3SecureBucketProps.property.allowInsecureOverrides">allowInsecureOverrides</a></code> | <code>boolean</code> | Uses `removalPolicy`, `publicReadAccess`, `blockPublicAccess`, `enforceSSL`, and `minimumTLSVersion` from props. Omitted fields keep the secure defaults. |
 | <code><a href="#s3-secure-bucket.S3SecureBucketProps.property.bucketType">bucketType</a></code> | <code>string</code> | Selects encryption defaults and optional resource-policy or ACL settings. |
 | <code><a href="#s3-secure-bucket.S3SecureBucketProps.property.denyUnencryptedObjectUploads">denyUnencryptedObjectUploads</a></code> | <code>boolean</code> | Denies `s3:PutObject` unless the request sends `x-amz-server-side-encryption` for this bucket's algorithm (`AES256`, `aws:kms`, or `aws:kms:dsse`). |
+| <code><a href="#s3-secure-bucket.S3SecureBucketProps.property.inventorySourceBucketArns">inventorySourceBucketArns</a></code> | <code>string[]</code> | Source bucket ARNs allowed to publish S3 Inventory reports to this destination. |
 
 ---
 
@@ -2121,14 +2122,39 @@ Denies `s3:PutObject` unless the request sends `x-amz-server-side-encryption` fo
 
 Adds a `StringNotEquals` deny for the wrong algorithm and a `Null` deny when the header is absent.
 Uploaders that omit the header and rely on bucket default encryption are denied. Leave this off for
-ALB/NLB access logs, CloudFront log delivery, S3 server access logging, and CloudWatch Logs export.
+log delivery, Athena query results, AWS Config delivery, and S3 Inventory destinations; those writers
+omit the header and use bucket default encryption.
 
 Not supported for {@link S3SecureBucketType.ACCESS_LOG_BUCKET},
-{@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET}, or
-{@link S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET}.
+{@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET},
+{@link S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET},
+{@link S3SecureBucketType.VPC_FLOW_LOG_BUCKET},
+{@link S3SecureBucketType.WAF_LOG_BUCKET},
+{@link S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET},
+{@link S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET}, or
+{@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}.
 
 For {@link S3SecureBucketType.CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET}, {@link S3SecureBucket#addOriginPolicy }
 appends these statements to the caller-supplied policy. The prop does not create a bucket policy in the bucket's stack.
+
+---
+
+##### `inventorySourceBucketArns`<sup>Optional</sup> <a name="inventorySourceBucketArns" id="s3-secure-bucket.S3SecureBucketProps.property.inventorySourceBucketArns"></a>
+
+```typescript
+public readonly inventorySourceBucketArns: string[];
+```
+
+- *Type:* string[]
+- *Default:* undefined (required for {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET })
+
+Source bucket ARNs allowed to publish S3 Inventory reports to this destination.
+
+At least one ARN is required. Duplicate ARNs are ignored. Unresolved tokens are accepted.
+A resolved value must be an S3 bucket ARN (`arn:<partition>:s3:::<bucket>`).
+
+Supported only when {@link S3SecureBucketProps.bucketType} is
+{@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}.
 
 ---
 

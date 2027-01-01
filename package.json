@@ -1,6 +1,6 @@
 {
   "name": "s3-secure-bucket",
-  "description": "AWS CDK construct for a secure Amazon S3 bucket with private access, encryption, versioning, and bucketType presets for logs and origins.",
+  "description": "AWS CDK construct for a secure Amazon S3 bucket with private access, encryption, versioning, and bucketType presets for logs, origins, query results, and Object Lock archives.",
   "repository": {
     "type": "git",
     "url": "https://github.com/gammarers-aws-cdk-resources/s3-secure-bucket.git"
@@ -36,7 +36,7 @@
     "organization": false
   },
   "devDependencies": {
-    "@gammarers/projen-projects": "^0.8.0",
+    "@gammarers/projen-projects": "^0.9.3",
     "@stylistic/eslint-plugin": "^2",
     "@types/jest": "^30.0.0",
     "@types/node": "^20",
@@ -65,7 +65,19 @@
     "constructs": "^10.5.1"
   },
   "keywords": [
-    "cdk"
+    "access-logs",
+    "athena",
+    "aws-cdk",
+    "aws-config",
+    "cdk",
+    "cloudfront",
+    "encryption",
+    "object-lock",
+    "s3",
+    "s3-bucket",
+    "s3-inventory",
+    "vpc-flow-logs",
+    "waf"
   ],
   "engines": {
     "node": ">= 20.0.0"
@@ -134,7 +146,10 @@
           "tsconfig": "test/tsconfig.json"
         }
       ]
-    }
+    },
+    "snapshotSerializers": [
+      "@gammarers/projen-projects/lib/core/asset-hash-serializer.js"
+    ]
   },
   "types": "lib/index.d.ts",
   "jsii": {
