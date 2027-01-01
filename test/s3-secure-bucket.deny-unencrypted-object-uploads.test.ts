@@ -4,7 +4,7 @@ import { BucketEncryption, BucketPolicy } from 'aws-cdk-lib/aws-s3';
 import { S3SecureBucket, S3SecureBucketType } from '../src';
 
 const UNSUPPORTED_ERROR =
-  'denyUnencryptedObjectUploads is not supported when bucketType is ACCESS_LOG_BUCKET, CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET, or CLOUD_WATCH_LOG_ARCHIVE_BUCKET';
+  'denyUnencryptedObjectUploads is not supported when bucketType is ACCESS_LOG_BUCKET, CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET, CLOUD_WATCH_LOG_ARCHIVE_BUCKET, VPC_FLOW_LOG_BUCKET, WAF_LOG_BUCKET, ATHENA_QUERY_RESULTS_BUCKET, AWS_CONFIG_DELIVERY_BUCKET, or S3_INVENTORY_DESTINATION_BUCKET';
 
 const expectEncryptionHeaderDenies = (template: Template, sseHeader: string): void => {
   template.hasResourceProperties('AWS::S3::BucketPolicy', {
@@ -68,6 +68,11 @@ describe('S3SecureBucket denyUnencryptedObjectUploads', () => {
     S3SecureBucketType.ACCESS_LOG_BUCKET,
     S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET,
     S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET,
+    S3SecureBucketType.VPC_FLOW_LOG_BUCKET,
+    S3SecureBucketType.WAF_LOG_BUCKET,
+    S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET,
+    S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET,
+    S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET,
   ])('rejects %s', (bucketType) => {
     const stack = new Stack(new App(), 'TestingStack', {
       env: { account: '123456789012', region: 'us-east-1' },

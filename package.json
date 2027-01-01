@@ -1,6 +1,6 @@
 {
   "name": "s3-secure-bucket",
-  "description": "AWS CDK construct for a secure Amazon S3 bucket with private access, encryption, versioning, and bucketType presets for logs and origins.",
+  "description": "AWS CDK construct for a secure Amazon S3 bucket with private access, encryption, versioning, and bucketType presets for logs, origins, and query results.",
   "repository": {
     "type": "git",
     "url": "https://github.com/gammarers-aws-cdk-resources/s3-secure-bucket.git"

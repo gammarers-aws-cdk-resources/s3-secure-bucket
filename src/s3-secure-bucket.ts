@@ -1,5 +1,6 @@
 import {
   DefaultStackSynthesizer,
+  Duration,
   RemovalPolicy,
   Stack,
   Token,
@@ -21,7 +22,9 @@ import {
   type BucketPolicy,
   type BucketProps,
   type CfnBucket,
+  type LifecycleRule,
   ObjectOwnership,
+  StorageClass,
 } from 'aws-cdk-lib/aws-s3';
 import { FactName, RegionInfo } from 'aws-cdk-lib/region-info';
 import { Construct, IDependable } from 'constructs';
@@ -139,6 +142,57 @@ export const S3SecureBucketType = {
    * stack account and region (see AWS docs for cross-account export).
    */
   CLOUD_WATCH_LOG_ARCHIVE_BUCKET: 'CloudWatchLogArchiveBucket',
+  /**
+   * Destination for VPC Flow Logs delivered to Amazon S3.
+   *
+   * Uses S3-managed encryption ({@link BucketEncryption.S3_MANAGED}).
+   * Grants `delivery.logs.amazonaws.com` `s3:GetBucketAcl` on the bucket and `s3:PutObject`
+   * on `AWSLogs/<stack account>/*`, conditioned on `aws:SourceAccount` and
+   * `aws:SourceArn` (`arn:aws:logs:<region>:<account>:*`).
+   * Omits `s3:x-amz-acl` because the default object ownership disables ACLs.
+   * When {@link BucketProps.lifecycleRules} is omitted, transitions objects to
+   * infrequent access after 90 days and does not expire them.
+   *
+   * Not a substitute for {@link S3SecureBucketType.ACCESS_LOG_BUCKET}.
+   */
+  VPC_FLOW_LOG_BUCKET: 'VpcFlowLogBucket',
+  /**
+   * Destination for AWS WAF logs delivered to Amazon S3.
+   *
+   * Uses the same delivery principal, actions, and conditions as
+   * {@link S3SecureBucketType.VPC_FLOW_LOG_BUCKET}.
+   * Requires {@link BucketProps.bucketName} to start with `aws-waf-logs-`.
+   * An unresolved `bucketName` token is accepted. Omitting `bucketName` fails at construction.
+   * Lifecycle defaults match {@link S3SecureBucketType.VPC_FLOW_LOG_BUCKET}.
+   */
+  WAF_LOG_BUCKET: 'WafLogBucket',
+  /**
+   * Bucket for Amazon Athena query results.
+   *
+   * Uses S3-managed encryption ({@link BucketEncryption.S3_MANAGED}).
+   * Adds no service principal: Athena writes with the caller identity.
+   * When {@link BucketProps.lifecycleRules} is omitted, expires objects after 30 days.
+   */
+  ATHENA_QUERY_RESULTS_BUCKET: 'AthenaQueryResultsBucket',
+  /**
+   * Destination for AWS Config configuration history and snapshots.
+   *
+   * Uses S3-managed encryption ({@link BucketEncryption.S3_MANAGED}).
+   * Grants `config.amazonaws.com` `s3:GetBucketAcl`, `s3:ListBucket`, and `s3:PutObject`
+   * on `AWSLogs/<stack account>/Config/*`, conditioned on `aws:SourceAccount`.
+   * Lifecycle defaults match {@link S3SecureBucketType.VPC_FLOW_LOG_BUCKET}.
+   */
+  AWS_CONFIG_DELIVERY_BUCKET: 'AwsConfigDeliveryBucket',
+  /**
+   * Destination for Amazon S3 Inventory reports.
+   *
+   * Uses S3-managed encryption ({@link BucketEncryption.S3_MANAGED}).
+   * Grants `s3.amazonaws.com` `s3:PutObject`, conditioned on `aws:SourceAccount` and
+   * `aws:SourceArn` of each {@link S3SecureBucketProps.inventorySourceBucketArns} entry.
+   * Omits `s3:x-amz-acl` because the default object ownership disables ACLs.
+   * When {@link BucketProps.lifecycleRules} is omitted, expires objects after 90 days.
+   */
+  S3_INVENTORY_DESTINATION_BUCKET: 'S3InventoryDestinationBucket',
 } as const;
 
 /**
@@ -184,8 +238,13 @@ export interface S3SecureBucketProps extends BucketProps {
    * ALB/NLB access logs, CloudFront log delivery, S3 server access logging, and CloudWatch Logs export.
    *
    * Not supported for {@link S3SecureBucketType.ACCESS_LOG_BUCKET},
-   * {@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET}, or
-   * {@link S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET}.
+   * {@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET},
+   * {@link S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET},
+   * {@link S3SecureBucketType.VPC_FLOW_LOG_BUCKET},
+   * {@link S3SecureBucketType.WAF_LOG_BUCKET},
+   * {@link S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET},
+   * {@link S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET}, or
+   * {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}.
    *
    * For {@link S3SecureBucketType.CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET}, {@link S3SecureBucket#addOriginPolicy}
    * appends these statements to the caller-supplied policy. The prop does not create a bucket policy in the bucket's stack.
@@ -193,6 +252,19 @@ export interface S3SecureBucketProps extends BucketProps {
    * @default false
    */
   readonly denyUnencryptedObjectUploads?: boolean;
+
+  /**
+   * Source bucket ARNs allowed to publish S3 Inventory reports to this destination.
+   *
+   * At least one ARN is required. Duplicate ARNs are ignored. Unresolved tokens are accepted.
+   * A resolved value must be an S3 bucket ARN (`arn:<partition>:s3:::<bucket>`).
+   *
+   * Supported only when {@link S3SecureBucketProps.bucketType} is
+   * {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}.
+   *
+   * @default undefined (required for {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET})
+   */
+  readonly inventorySourceBucketArns?: string[];
 
   /**
    * Uses `removalPolicy`, `publicReadAccess`, `blockPublicAccess`, `enforceSSL`, and `minimumTLSVersion` from props.
@@ -213,6 +285,10 @@ export interface S3SecureBucketProps extends BucketProps {
 }
 
 const CLOUDFRONT_SERVICE_PRINCIPAL = 'cloudfront.amazonaws.com';
+const LOG_DELIVERY_SERVICE_PRINCIPAL = 'delivery.logs.amazonaws.com';
+const CONFIG_SERVICE_PRINCIPAL = 'config.amazonaws.com';
+const S3_INVENTORY_SERVICE_PRINCIPAL = 's3.amazonaws.com';
+const WAF_LOG_BUCKET_NAME_PREFIX = 'aws-waf-logs-';
 const MINIMUM_TLS_VERSION = 1.2;
 const ELB_SOURCE_ARN = 'arn:aws:elasticloadbalancing:*:*:loadbalancer/*';
 
@@ -224,8 +300,15 @@ const S3_ACTION = Object.freeze({
   DELETE_OBJECT: 's3:DeleteObject',
   ABORT_MULTIPART_UPLOAD: 's3:AbortMultipartUpload',
   LIST_BUCKET: 's3:ListBucket',
+  GET_BUCKET_ACL: 's3:GetBucketAcl',
   GET_BUCKET_VERSIONING: 's3:GetBucketVersioning',
   GET_BUCKET_LOCATION: 's3:GetBucketLocation',
+} as const);
+
+const LIFECYCLE_DAYS = Object.freeze({
+  LOG_INFREQUENT_ACCESS: 90,
+  ATHENA_QUERY_RESULTS_EXPIRATION: 30,
+  S3_INVENTORY_EXPIRATION: 90,
 } as const);
 
 const DEPLOY_ROLE_ACTION = Object.freeze({
@@ -289,9 +372,17 @@ const ERROR = Object.freeze({
     'addOriginPolicy requires a BucketPolicy for this bucket',
   ADD_ORIGIN_POLICY_EMPTY_ARN: 'distributionArn must not be empty',
   DENY_UNENCRYPTED_OBJECT_UPLOADS_UNSUPPORTED:
-    'denyUnencryptedObjectUploads is not supported when bucketType is ACCESS_LOG_BUCKET, CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET, or CLOUD_WATCH_LOG_ARCHIVE_BUCKET',
+    'denyUnencryptedObjectUploads is not supported when bucketType is ACCESS_LOG_BUCKET, CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET, CLOUD_WATCH_LOG_ARCHIVE_BUCKET, VPC_FLOW_LOG_BUCKET, WAF_LOG_BUCKET, ATHENA_QUERY_RESULTS_BUCKET, AWS_CONFIG_DELIVERY_BUCKET, or S3_INVENTORY_DESTINATION_BUCKET',
   ACCESS_LOG_DELIVERY_EXCLUSIVE:
     'accessLogDelivery must specify exactly one of allowedSourceAccountIds or organizationId',
+  WAF_LOG_BUCKET_NAME:
+    'WAF_LOG_BUCKET requires bucketName starting with aws-waf-logs-',
+  INVENTORY_SOURCE_BUCKET_ARNS_UNSUPPORTED:
+    'inventorySourceBucketArns is only supported when bucketType is S3_INVENTORY_DESTINATION_BUCKET',
+  INVENTORY_SOURCE_BUCKET_ARNS_REQUIRED:
+    'inventorySourceBucketArns must contain at least one source bucket ARN',
+  INVENTORY_SOURCE_BUCKET_ARN_INVALID:
+    'inventorySourceBucketArns contains an invalid S3 bucket ARN',
 } as const);
 
 interface CloudFrontLegacyAccessLogAclDefaults {
@@ -334,6 +425,45 @@ const isAwsAccountId = (value: string): boolean => /^\d{12}$/.test(value);
 const isAwsOrganizationId = (value: string): boolean => /^o-[a-z0-9]{10,32}$/.test(value);
 
 /**
+ * Returns whether the value is an S3 bucket ARN with no object key.
+ */
+const isS3BucketArn = (value: string): boolean => /^arn:[^:]+:s3:::[^/]+$/.test(value);
+
+/**
+ * Returns whether this type always uses S3-managed encryption.
+ */
+const usesS3ManagedEncryption = (bucketType: S3SecureBucketType): boolean => {
+  if (bucketType === S3SecureBucketType.CLOUDFRONT_ORIGIN_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.ACCESS_LOG_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.VPC_FLOW_LOG_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.WAF_LOG_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET) {
+    return true;
+  }
+  return false;
+};
+
+/**
  * Resolves bucket encryption for a given {@link S3SecureBucketType}.
  * Log / origin / archive types always use S3-managed encryption.
  */
@@ -341,12 +471,7 @@ const resolveEncryptionDefault = (
   bucketType: S3SecureBucketType,
   propsEncryption?: BucketEncryption,
 ): BucketEncryption => {
-  if (
-    bucketType === S3SecureBucketType.CLOUDFRONT_ORIGIN_BUCKET
-    || bucketType === S3SecureBucketType.ACCESS_LOG_BUCKET
-    || bucketType === S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET
-    || bucketType === S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET
-  ) {
+  if (usesS3ManagedEncryption(bucketType)) {
     return BucketEncryption.S3_MANAGED;
   }
   return propsEncryption ?? BucketEncryption.KMS_MANAGED;
@@ -380,7 +505,120 @@ const isServiceLogBucket = (bucketType: S3SecureBucketType): boolean => {
   if (bucketType === S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET) {
     return true;
   }
+  if (bucketType === S3SecureBucketType.VPC_FLOW_LOG_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.WAF_LOG_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET) {
+    return true;
+  }
+  if (bucketType === S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET) {
+    return true;
+  }
   return false;
+};
+
+/**
+ * Rejects a WAF log bucket whose resolved name does not start with `aws-waf-logs-`.
+ * Unresolved tokens are accepted. A missing name fails because CDK auto-naming cannot satisfy WAF.
+ */
+const ensureWafLogBucketName = (bucketName?: string): void => {
+  if (bucketName === undefined) {
+    throw new Error(ERROR.WAF_LOG_BUCKET_NAME);
+  }
+  if (Token.isUnresolved(bucketName)) {
+    return;
+  }
+  if (bucketName.startsWith(WAF_LOG_BUCKET_NAME_PREFIX)) {
+    return;
+  }
+  throw new Error(ERROR.WAF_LOG_BUCKET_NAME);
+};
+
+/**
+ * Accepts an unresolved token or an S3 bucket ARN.
+ * Throws when a resolved value is not a bucket ARN.
+ */
+const assertS3BucketArn = (bucketArn: string): void => {
+  if (Token.isUnresolved(bucketArn)) {
+    return;
+  }
+  if (isS3BucketArn(bucketArn)) {
+    return;
+  }
+  throw new Error(ERROR.INVENTORY_SOURCE_BUCKET_ARN_INVALID);
+};
+
+/**
+ * Deduplicates source bucket ARNs for an inventory destination policy.
+ * Throws when the list is missing, empty, or a resolved ARN is invalid.
+ */
+const resolveInventorySourceBucketArns = (sourceBucketArns?: readonly string[]): string[] => {
+  if (sourceBucketArns === undefined || sourceBucketArns.length === 0) {
+    throw new Error(ERROR.INVENTORY_SOURCE_BUCKET_ARNS_REQUIRED);
+  }
+  const uniqueSourceBucketArns = [...new Set(sourceBucketArns)];
+  for (const sourceBucketArn of uniqueSourceBucketArns) {
+    assertS3BucketArn(sourceBucketArn);
+  }
+  return uniqueSourceBucketArns;
+};
+
+/**
+ * Default lifecycle for log destinations: infrequent access after 90 days, no expiration.
+ */
+const logArchiveLifecycleRules = (): LifecycleRule[] => {
+  return [
+    {
+      transitions: [
+        {
+          storageClass: StorageClass.INFREQUENT_ACCESS,
+          transitionAfter: Duration.days(LIFECYCLE_DAYS.LOG_INFREQUENT_ACCESS),
+        },
+      ],
+    },
+  ];
+};
+
+/**
+ * Uses caller lifecycle rules when supplied. Otherwise applies the type default, if any.
+ */
+const resolveLifecycleRules = (
+  bucketType: S3SecureBucketType,
+  propsLifecycleRules?: LifecycleRule[],
+): LifecycleRule[] | undefined => {
+  if (propsLifecycleRules !== undefined) {
+    return propsLifecycleRules;
+  }
+  if (bucketType === S3SecureBucketType.VPC_FLOW_LOG_BUCKET) {
+    return logArchiveLifecycleRules();
+  }
+  if (bucketType === S3SecureBucketType.WAF_LOG_BUCKET) {
+    return logArchiveLifecycleRules();
+  }
+  if (bucketType === S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET) {
+    return logArchiveLifecycleRules();
+  }
+  if (bucketType === S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET) {
+    return [
+      {
+        expiration: Duration.days(LIFECYCLE_DAYS.ATHENA_QUERY_RESULTS_EXPIRATION),
+      },
+    ];
+  }
+  if (bucketType === S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET) {
+    return [
+      {
+        expiration: Duration.days(LIFECYCLE_DAYS.S3_INVENTORY_EXPIRATION),
+      },
+    ];
+  }
+  return undefined;
 };
 
 /**
@@ -741,6 +979,104 @@ const applyAccessLogBucketPolicy = (
 };
 
 /**
+ * Grants the log delivery service ACL check and object write for the stack account.
+ * Used by VPC Flow Logs and AWS WAF. ACLs are disabled, so PutObject is not conditioned on x-amz-acl.
+ */
+const applyLogDeliveryServicePolicy = (bucket: Bucket, stack: Stack): void => {
+  const deliveryPrincipal = new ServicePrincipal(LOG_DELIVERY_SERVICE_PRINCIPAL);
+  const sourceConditions = {
+    StringEquals: {
+      [CONDITION_KEY.SOURCE_ACCOUNT]: stack.account,
+    },
+    ArnLike: {
+      [CONDITION_KEY.SOURCE_ARN]: `arn:aws:logs:${stack.region}:${stack.account}:*`,
+    },
+  };
+
+  bucket.addToResourcePolicy(new PolicyStatement({
+    sid: 'AWSLogDeliveryAclCheck',
+    effect: Effect.ALLOW,
+    principals: [deliveryPrincipal],
+    actions: [S3_ACTION.GET_BUCKET_ACL],
+    resources: [bucket.bucketArn],
+    conditions: sourceConditions,
+  }));
+
+  bucket.addToResourcePolicy(new PolicyStatement({
+    sid: 'AWSLogDeliveryWrite',
+    effect: Effect.ALLOW,
+    principals: [deliveryPrincipal],
+    actions: [S3_ACTION.PUT_OBJECT],
+    resources: [`${bucket.bucketArn}/AWSLogs/${stack.account}/*`],
+    conditions: sourceConditions,
+  }));
+};
+
+/**
+ * Grants AWS Config permission to check and write configuration history for the stack account.
+ */
+const applyAwsConfigDeliveryPolicy = (bucket: Bucket, stack: Stack): void => {
+  const configPrincipal = new ServicePrincipal(CONFIG_SERVICE_PRINCIPAL);
+  const sourceAccountCondition = {
+    StringEquals: {
+      [CONDITION_KEY.SOURCE_ACCOUNT]: stack.account,
+    },
+  };
+
+  bucket.addToResourcePolicy(new PolicyStatement({
+    sid: 'AWSConfigBucketPermissionsCheck',
+    effect: Effect.ALLOW,
+    principals: [configPrincipal],
+    actions: [S3_ACTION.GET_BUCKET_ACL],
+    resources: [bucket.bucketArn],
+    conditions: sourceAccountCondition,
+  }));
+
+  bucket.addToResourcePolicy(new PolicyStatement({
+    sid: 'AWSConfigBucketExistenceCheck',
+    effect: Effect.ALLOW,
+    principals: [configPrincipal],
+    actions: [S3_ACTION.LIST_BUCKET],
+    resources: [bucket.bucketArn],
+    conditions: sourceAccountCondition,
+  }));
+
+  bucket.addToResourcePolicy(new PolicyStatement({
+    sid: 'AWSConfigBucketDelivery',
+    effect: Effect.ALLOW,
+    principals: [configPrincipal],
+    actions: [S3_ACTION.PUT_OBJECT],
+    resources: [`${bucket.bucketArn}/AWSLogs/${stack.account}/Config/*`],
+    conditions: sourceAccountCondition,
+  }));
+};
+
+/**
+ * Grants S3 Inventory permission to write reports from the listed source buckets.
+ */
+const applyS3InventoryDestinationPolicy = (
+  bucket: Bucket,
+  stack: Stack,
+  sourceBucketArns: readonly string[],
+): void => {
+  bucket.addToResourcePolicy(new PolicyStatement({
+    sid: 'S3InventoryDestinationWrite',
+    effect: Effect.ALLOW,
+    principals: [new ServicePrincipal(S3_INVENTORY_SERVICE_PRINCIPAL)],
+    actions: [S3_ACTION.PUT_OBJECT],
+    resources: [bucket.arnForObjects('*')],
+    conditions: {
+      StringEquals: {
+        [CONDITION_KEY.SOURCE_ACCOUNT]: stack.account,
+      },
+      ArnLike: {
+        [CONDITION_KEY.SOURCE_ARN]: [...sourceBucketArns],
+      },
+    },
+  }));
+};
+
+/**
  * Adds CloudWatch Logs export-task principals for the stack account and region.
  */
 const applyCloudWatchLogArchivePolicy = (bucket: Bucket, stack: Stack): void => {
@@ -790,6 +1126,7 @@ const applyBucketPolicies = (
   bucket: Bucket,
   stack: Stack,
   accessLogDelivery?: AccessLogDeliveryScope,
+  inventorySourceBucketArns?: readonly string[],
 ): BucketPolicyApplyResult => {
   if (bucketType === S3SecureBucketType.DEPLOYMENT_PIPELINE_ARTIFACT_BUCKET) {
     applyDeploymentPipelineArtifactPolicy(bucket, stack);
@@ -802,6 +1139,30 @@ const applyBucketPolicies = (
 
   if (bucketType === S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET) {
     applyCloudWatchLogArchivePolicy(bucket, stack);
+    return {};
+  }
+
+  if (bucketType === S3SecureBucketType.VPC_FLOW_LOG_BUCKET) {
+    applyLogDeliveryServicePolicy(bucket, stack);
+    return {};
+  }
+
+  if (bucketType === S3SecureBucketType.WAF_LOG_BUCKET) {
+    applyLogDeliveryServicePolicy(bucket, stack);
+    return {};
+  }
+
+  if (bucketType === S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET) {
+    applyAwsConfigDeliveryPolicy(bucket, stack);
+    return {};
+  }
+
+  if (bucketType === S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET) {
+    applyS3InventoryDestinationPolicy(
+      bucket,
+      stack,
+      resolveInventorySourceBucketArns(inventorySourceBucketArns),
+    );
     return {};
   }
 
@@ -925,6 +1286,17 @@ const grantCloudFrontOriginRead = (
  * - {@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET}: S3-managed encryption; ACL-based
  *   CloudFront standard logging (legacy) via `logBucket` / `logFilePrefix`. No access-log resource policy.
  * - {@link S3SecureBucketType.CLOUD_WATCH_LOG_ARCHIVE_BUCKET}: adds CloudWatch Logs export principals (`logs.<region>.amazonaws.com`).
+ * - {@link S3SecureBucketType.VPC_FLOW_LOG_BUCKET}: S3-managed encryption; `delivery.logs.amazonaws.com`
+ *   `s3:GetBucketAcl` and `s3:PutObject` on `AWSLogs/<stack account>/*`. Default lifecycle transitions to
+ *   infrequent access after 90 days when `lifecycleRules` is omitted.
+ * - {@link S3SecureBucketType.WAF_LOG_BUCKET}: same delivery policy as VPC Flow Logs.
+ *   Requires `bucketName` starting with `aws-waf-logs-`.
+ * - {@link S3SecureBucketType.ATHENA_QUERY_RESULTS_BUCKET}: S3-managed encryption; no service principal.
+ *   Default lifecycle expires objects after 30 days when `lifecycleRules` is omitted.
+ * - {@link S3SecureBucketType.AWS_CONFIG_DELIVERY_BUCKET}: `config.amazonaws.com` GetBucketAcl, ListBucket,
+ *   and PutObject on `AWSLogs/<stack account>/Config/*`. Same default lifecycle as VPC Flow Logs.
+ * - {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}: `s3.amazonaws.com` `s3:PutObject` from
+ *   {@link S3SecureBucketProps.inventorySourceBucketArns}. Default lifecycle expires objects after 90 days.
  * - {@link S3SecureBucketType.CLOUDFRONT_ORIGIN_BUCKET}: S3-managed encryption.
  *   {@link S3SecureBucket#grantCloudFrontRead} allows `s3:GetObject` when the distribution cannot update this bucket policy.
  *   `S3BucketOrigin.withOriginAccessControl` adds that statement itself.
@@ -973,6 +1345,15 @@ export class S3SecureBucket extends Bucket {
     if (props?.denyUnencryptedObjectUploads === true && isServiceLogBucket(bucketType)) {
       throw new Error(ERROR.DENY_UNENCRYPTED_OBJECT_UPLOADS_UNSUPPORTED);
     }
+    if (bucketType === S3SecureBucketType.WAF_LOG_BUCKET) {
+      ensureWafLogBucketName(props?.bucketName);
+    }
+    if (
+      props?.inventorySourceBucketArns !== undefined
+      && bucketType !== S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET
+    ) {
+      throw new Error(ERROR.INVENTORY_SOURCE_BUCKET_ARNS_UNSUPPORTED);
+    }
     const isCloudFrontLegacyAccessLog =
       bucketType === S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET;
     const legacyAcl = isCloudFrontLegacyAccessLog
@@ -1009,6 +1390,7 @@ export class S3SecureBucket extends Bucket {
         ?? externalPolicyOrigin?.objectOwnership
         ?? props?.objectOwnership
         ?? ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      lifecycleRules: resolveLifecycleRules(bucketType, props?.lifecycleRules),
     });
 
     const cfnBucket = this.node.defaultChild as CfnBucket;
@@ -1028,6 +1410,7 @@ export class S3SecureBucket extends Bucket {
       this,
       stack,
       props?.accessLogDelivery,
+      props?.inventorySourceBucketArns,
     );
     this.accessLogBucketPolicyDependable = policyResult.accessLogBucketPolicyDependable;
     // The external-policy type appends these denies in addOriginPolicy so this stack stays free of a bucket policy.
