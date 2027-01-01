@@ -27,7 +27,7 @@ import {
   StorageClass,
 } from 'aws-cdk-lib/aws-s3';
 import { FactName, RegionInfo } from 'aws-cdk-lib/region-info';
-import { Construct, IDependable } from 'constructs';
+import { Construct, type IDependable } from 'constructs';
 
 /**
  * Account scope for {@link S3SecureBucketType.ACCESS_LOG_BUCKET} resource policies.
@@ -296,9 +296,12 @@ export interface S3SecureBucketProps extends BucketProps {
 
 const CLOUDFRONT_SERVICE_PRINCIPAL = 'cloudfront.amazonaws.com';
 const LOG_DELIVERY_SERVICE_PRINCIPAL = 'delivery.logs.amazonaws.com';
+const ELB_LOG_DELIVERY_SERVICE_PRINCIPAL = 'logdelivery.elasticloadbalancing.amazonaws.com';
+const S3_ACCESS_LOG_SERVICE_PRINCIPAL = 'logging.s3.amazonaws.com';
 const CONFIG_SERVICE_PRINCIPAL = 'config.amazonaws.com';
 const S3_INVENTORY_SERVICE_PRINCIPAL = 's3.amazonaws.com';
 const WAF_LOG_BUCKET_NAME_PREFIX = 'aws-waf-logs-';
+const BUCKET_OWNER_FULL_CONTROL = 'bucket-owner-full-control';
 const MINIMUM_TLS_VERSION = 1.2;
 const ELB_SOURCE_ARN = 'arn:aws:elasticloadbalancing:*:*:loadbalancer/*';
 
@@ -349,6 +352,9 @@ const CONDITION_KEY = Object.freeze({
   SOURCE_ARN: 'aws:SourceArn',
   CLOUDFRONT_SOURCE_ARN: 'AWS:SourceArn',
   SERVER_SIDE_ENCRYPTION: 's3:x-amz-server-side-encryption',
+  SECURE_TRANSPORT: 'aws:SecureTransport',
+  TLS_VERSION: 's3:TlsVersion',
+  ACL: 's3:x-amz-acl',
 } as const);
 
 const REQUIRED_LEGACY_ACCESS_LOG = Object.freeze({
@@ -399,6 +405,16 @@ const ERROR = Object.freeze({
     'COMPLIANCE_ARCHIVE_BUCKET requires objectLockEnabled true',
   COMPLIANCE_ARCHIVE_RETENTION:
     'COMPLIANCE_ARCHIVE_BUCKET requires objectLockDefaultRetention',
+  ACCESS_LOG_ACCOUNT_ID_INVALID:
+    'allowedSourceAccountIds contains an invalid AWS account ID',
+  ACCESS_LOG_ORGANIZATION_ID_INVALID:
+    'organizationId must be an AWS Organizations ID (o-...)',
+  ACCESS_LOG_ACCOUNT_IDS_REQUIRED:
+    'allowedSourceAccountIds must contain at least one account ID',
+  ACCESS_LOG_DELIVERY_UNSUPPORTED:
+    'accessLogDelivery is only supported when bucketType is ACCESS_LOG_BUCKET',
+  GRANT_CLOUDFRONT_READ_UNSUPPORTED:
+    'grantCloudFrontRead is only supported when bucketType is CLOUDFRONT_ORIGIN_BUCKET',
 } as const);
 
 interface CloudFrontLegacyAccessLogAclDefaults {
@@ -826,7 +842,7 @@ const assertAccountId = (accountId: string): void => {
   if (isAwsAccountId(accountId)) {
     return;
   }
-  throw new Error('allowedSourceAccountIds contains an invalid AWS account ID');
+  throw new Error(ERROR.ACCESS_LOG_ACCOUNT_ID_INVALID);
 };
 
 /**
@@ -838,7 +854,7 @@ const resolveOrganizationDelivery = (
   organizationId: string,
 ): ResolvedAccessLogDelivery => {
   if (!Token.isUnresolved(organizationId) && !isAwsOrganizationId(organizationId)) {
-    throw new Error('organizationId must be an AWS Organizations ID (o-...)');
+    throw new Error(ERROR.ACCESS_LOG_ORGANIZATION_ID_INVALID);
   }
   return {
     awsLogsResources: [`${bucketArn}/AWSLogs/*`],
@@ -855,7 +871,7 @@ const resolveAccountListDelivery = (
   accountIds: readonly string[],
 ): ResolvedAccessLogDelivery => {
   if (accountIds.length === 0) {
-    throw new Error('allowedSourceAccountIds must contain at least one account ID');
+    throw new Error(ERROR.ACCESS_LOG_ACCOUNT_IDS_REQUIRED);
   }
   const uniqueAccountIds = [...new Set(accountIds)];
   for (const accountId of uniqueAccountIds) {
@@ -960,7 +976,7 @@ const applyAccessLogBucketPolicy = (
   const albLogDeliveryPolicyResult = bucket.addToResourcePolicy(new PolicyStatement({
     effect: Effect.ALLOW,
     principals: [
-      new ServicePrincipal('logdelivery.elasticloadbalancing.amazonaws.com'),
+      new ServicePrincipal(ELB_LOG_DELIVERY_SERVICE_PRINCIPAL),
     ],
     actions: [S3_ACTION.PUT_OBJECT],
     resources: awsLogsResources,
@@ -987,7 +1003,7 @@ const applyAccessLogBucketPolicy = (
   bucket.addToResourcePolicy(new PolicyStatement({
     effect: Effect.ALLOW,
     principals: [
-      new ServicePrincipal('delivery.logs.amazonaws.com'),
+      new ServicePrincipal(LOG_DELIVERY_SERVICE_PRINCIPAL),
     ],
     actions: [S3_ACTION.PUT_OBJECT],
     resources: awsLogsResources,
@@ -998,7 +1014,7 @@ const applyAccessLogBucketPolicy = (
   bucket.addToResourcePolicy(new PolicyStatement({
     effect: Effect.ALLOW,
     principals: [
-      new ServicePrincipal('logging.s3.amazonaws.com'),
+      new ServicePrincipal(S3_ACCESS_LOG_SERVICE_PRINCIPAL),
     ],
     actions: [S3_ACTION.PUT_OBJECT],
     resources: awsLogsResources,
@@ -1120,7 +1136,7 @@ const applyCloudWatchLogArchivePolicy = (bucket: Bucket, stack: Stack): void => 
     sid: 'AllowCloudWatchLogsExportGetBucketAcl',
     effect: Effect.ALLOW,
     principals: [logsExportPrincipal],
-    actions: ['s3:GetBucketAcl'],
+    actions: [S3_ACTION.GET_BUCKET_ACL],
     resources: [bucket.bucketArn],
     conditions: {
       StringEquals: {
@@ -1140,7 +1156,7 @@ const applyCloudWatchLogArchivePolicy = (bucket: Bucket, stack: Stack): void => 
     resources: [`${bucket.bucketArn}/*`],
     conditions: {
       StringEquals: {
-        's3:x-amz-acl': 'bucket-owner-full-control',
+        [CONDITION_KEY.ACL]: BUCKET_OWNER_FULL_CONTROL,
         [CONDITION_KEY.SOURCE_ACCOUNT]: [account],
       },
       ArnLike: {
@@ -1219,7 +1235,7 @@ const addCloudFrontOriginExternalStatements = (
       resources: bucketAndObjectArns,
       conditions: {
         Bool: {
-          'aws:SecureTransport': 'false',
+          [CONDITION_KEY.SECURE_TRANSPORT]: 'false',
         },
       },
     }),
@@ -1230,7 +1246,7 @@ const addCloudFrontOriginExternalStatements = (
       resources: bucketAndObjectArns,
       conditions: {
         NumericLessThan: {
-          's3:TlsVersion': MINIMUM_TLS_VERSION,
+          [CONDITION_KEY.TLS_VERSION]: MINIMUM_TLS_VERSION,
         },
       },
     }),
@@ -1444,7 +1460,7 @@ export class S3SecureBucket extends Bucket {
 
     const stack = Stack.of(this);
     if (props?.accessLogDelivery !== undefined && bucketType !== S3SecureBucketType.ACCESS_LOG_BUCKET) {
-      throw new Error('accessLogDelivery is only supported when bucketType is ACCESS_LOG_BUCKET');
+      throw new Error(ERROR.ACCESS_LOG_DELIVERY_UNSUPPORTED);
     }
     const policyResult = applyBucketPolicies(
       bucketType,
@@ -1480,7 +1496,7 @@ export class S3SecureBucket extends Bucket {
    */
   public grantCloudFrontRead(distribution: IDistribution): void {
     if (this.bucketType !== S3SecureBucketType.CLOUDFRONT_ORIGIN_BUCKET) {
-      throw new Error('grantCloudFrontRead is only supported when bucketType is CLOUDFRONT_ORIGIN_BUCKET');
+      throw new Error(ERROR.GRANT_CLOUDFRONT_READ_UNSUPPORTED);
     }
 
     grantCloudFrontOriginRead(this, distribution);
