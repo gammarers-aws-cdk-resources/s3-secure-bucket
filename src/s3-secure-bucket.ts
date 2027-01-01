@@ -245,7 +245,8 @@ export interface S3SecureBucketProps extends BucketProps {
    *
    * Adds a `StringNotEquals` deny for the wrong algorithm and a `Null` deny when the header is absent.
    * Uploaders that omit the header and rely on bucket default encryption are denied. Leave this off for
-   * ALB/NLB access logs, CloudFront log delivery, S3 server access logging, and CloudWatch Logs export.
+   * log delivery, Athena query results, AWS Config delivery, and S3 Inventory destinations; those writers
+   * omit the header and use bucket default encryption.
    *
    * Not supported for {@link S3SecureBucketType.ACCESS_LOG_BUCKET},
    * {@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET},
@@ -1390,6 +1391,28 @@ export class S3SecureBucket extends Bucket {
    * `publicReadAccess`, `blockPublicAccess`, `enforceSSL`, and `minimumTLSVersion` unless
    * {@link S3SecureBucketProps.allowInsecureOverrides} is true.
    * When `eventBridgeEnabled` is `true`, EventBridge notification is enabled via an L1 property override.
+   * @throws Error when {@link S3SecureBucketProps.denyUnencryptedObjectUploads} is true for a bucket type that rejects it.
+   * @throws Error when {@link S3SecureBucketType.WAF_LOG_BUCKET} is missing `bucketName`
+   * or a resolved name does not start with `aws-waf-logs-`.
+   * @throws Error when {@link S3SecureBucketProps.inventorySourceBucketArns} is set for a type other than
+   * {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET}.
+   * @throws Error when {@link S3SecureBucketType.S3_INVENTORY_DESTINATION_BUCKET} has no source bucket ARN,
+   * or a resolved ARN is invalid.
+   * @throws Error when {@link S3SecureBucketType.COMPLIANCE_ARCHIVE_BUCKET} sets `versioned` to false,
+   * sets `objectLockEnabled` to false, or omits `objectLockDefaultRetention`.
+   * @throws Error when {@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET} sets `accessControl`
+   * or `objectOwnership` to a value other than the required defaults.
+   * @throws Error when {@link S3SecureBucketType.CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET} sets `encryption`,
+   * `objectOwnership`, `accessControl`, or `versioned` to a rejected value.
+   * @throws Error when {@link S3SecureBucketType.CLOUDFRONT_ORIGIN_EXTERNAL_POLICY_BUCKET} sets `enforceSSL`
+   * or `minimumTLSVersion` while {@link S3SecureBucketProps.allowInsecureOverrides} is true.
+   * @throws Error when `minimumTLSVersion` is set while `enforceSSL` is false.
+   * @throws Error when {@link S3SecureBucketProps.accessLogDelivery} is set for a type other than
+   * {@link S3SecureBucketType.ACCESS_LOG_BUCKET}.
+   * @throws Error when {@link S3SecureBucketProps.accessLogDelivery} does not specify exactly one of
+   * `allowedSourceAccountIds` or `organizationId`.
+   * @throws Error when a resolved `allowedSourceAccountIds` value is empty or contains an invalid AWS account ID.
+   * @throws Error when a resolved `organizationId` is not an AWS Organizations ID.
    */
   constructor(scope: Construct, id: string, props?: S3SecureBucketProps) {
     const bucketType = props?.bucketType || S3SecureBucketType.DEFAULT_BUCKET;

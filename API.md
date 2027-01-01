@@ -2122,7 +2122,8 @@ Denies `s3:PutObject` unless the request sends `x-amz-server-side-encryption` fo
 
 Adds a `StringNotEquals` deny for the wrong algorithm and a `Null` deny when the header is absent.
 Uploaders that omit the header and rely on bucket default encryption are denied. Leave this off for
-ALB/NLB access logs, CloudFront log delivery, S3 server access logging, and CloudWatch Logs export.
+log delivery, Athena query results, AWS Config delivery, and S3 Inventory destinations; those writers
+omit the header and use bucket default encryption.
 
 Not supported for {@link S3SecureBucketType.ACCESS_LOG_BUCKET},
 {@link S3SecureBucketType.CLOUDFRONT_LEGACY_ACCESS_LOG_BUCKET},
