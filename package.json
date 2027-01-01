@@ -65,7 +65,19 @@
     "constructs": "^10.5.1"
   },
   "keywords": [
-    "cdk"
+    "access-logs",
+    "athena",
+    "aws-cdk",
+    "aws-config",
+    "cdk",
+    "cloudfront",
+    "encryption",
+    "object-lock",
+    "s3",
+    "s3-bucket",
+    "s3-inventory",
+    "vpc-flow-logs",
+    "waf"
   ],
   "engines": {
     "node": ">= 20.0.0"
